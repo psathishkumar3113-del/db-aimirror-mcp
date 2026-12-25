@@ -9,12 +9,32 @@ const strip = (sql) => sql
   .replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ')
   .replace(/\$(\w*)\$[\s\S]*?\$\1\$/g, "''").replace(/'(?:[^']|'')*'/g, "''");
 
+const stripParens = (sql) => {
+  let out = '';
+  let depth = 0;
+  let inIdent = false;
+  for (const ch of sql) {
+    if (ch === '"') {
+      inIdent = !inIdent;
+      if (depth === 0) out += ch;
+    } else if (!inIdent && ch === '(') {
+      if (depth === 0) out += ' ';
+      depth++;
+    } else if (!inIdent && ch === ')') {
+      if (depth > 0 && --depth === 0) out += ' ';
+    } else if (depth === 0) {
+      out += ch;
+    }
+  }
+  return out;
+};
+
 // level: danger = data loss or long outage, warning = blocks or can fail, info = worth knowing
 const RULES = [
   [/^drop\s+table\b/i, 'danger', 'Deletes the table and its data.', 'Rename it first, wait, then drop it after a backup.'],
   [/^truncate\b/i, 'danger', 'Deletes every row.', 'Take a backup first.'],
   [/^alter\s+table\b.*\bdrop\s+column\b/is, 'danger', 'Deletes the column and its data. Running code that still uses it will fail.', 'Deploy code that no longer uses the column first.'],
-  [/^(update|delete)\b(?!.*\bwhere\b)/is, 'danger', 'Has no WHERE, so it affects every row.', 'Add a WHERE clause, or work in batches.'],
+  [(s) => /^(update|delete)\b/i.test(s) && !/\bwhere\b/i.test(stripParens(s)), 'danger', 'Has no WHERE, so it affects every row.', 'Add a WHERE clause, or work in batches.'],
   [/^vacuum\s*(\(.*?\bfull\b.*?\)|full\b)|^cluster\b/is, 'danger', 'Rewrites the table and blocks all reads and writes meanwhile.', 'Use plain VACUUM, or a tool such as pg_repack.'],
   [/^alter\s+table\b.*\balter\s+(column\s+)?\S+\s+(set\s+data\s+)?type\b/is, 'danger', 'Often rewrites the whole table and blocks all reads and writes meanwhile.', 'Add a new column, copy the data in batches, then switch.'],
   [/^create\s+(unique\s+)?index\s+(?!concurrently\b)/i, 'warning', 'Blocks writes to the table until the index is built.', 'Use CREATE INDEX CONCURRENTLY, outside a transaction.'],
@@ -33,7 +53,7 @@ const RULES = [
 
 export function reviewMigration(sql) {
   const statements = strip(sql).split(';').map((s) => s.trim()).filter(Boolean);
-  const findings = statements.flatMap((s, i) => RULES.filter(([re]) => re.test(s))
+  const findings = statements.flatMap((s, i) => RULES.filter(([match]) => (typeof match === 'function' ? match(s) : match.test(s)))
     .map(([, level, problem, safer]) => ({ statement: i + 1, sql: s.slice(0, 200), level, problem, safer })));
   if (statements.some((s) => /^alter\s+table\b/i.test(s)) && !/\block_timeout\b/i.test(sql)) {
     findings.push({ statement: 0, level: 'info', problem: 'No lock_timeout is set, so waiting for a lock can block everyone behind it.', safer: "Start with SET lock_timeout = '5s' and retry if it fails." });

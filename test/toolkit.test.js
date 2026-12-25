@@ -129,6 +129,27 @@ test('check_migration flags risky statements only', async () => {
   assert.equal(r.findings[0].table_rows, '20001');
 });
 
+test('check_migration requires a top-level WHERE on UPDATE and DELETE', () => {
+  const levels = (sql) => reviewMigration(sql).findings.filter((f) => f.statement).map((f) => f.level);
+  for (const sql of [
+    'UPDATE t SET a = (SELECT 1 FROM x WHERE id = 1)',
+    'UPDATE t SET a = (SELECT 1 FROM (SELECT id FROM x WHERE id = 1) sub)',
+    'UPDATE t SET a = 1 FROM (SELECT id FROM x WHERE active = true) s',
+    'DELETE FROM t USING (SELECT id FROM x WHERE id = 1) s',
+    'DELETE FROM t USING (SELECT id FROM (SELECT id FROM x WHERE active = true) sub) s',
+    'UPDATE "t(1)" SET a = (SELECT 1 FROM x WHERE id = 1)',
+  ]) assert.deepEqual(levels(sql), ['danger'], sql);
+  for (const sql of [
+    'UPDATE t SET a = 1 WHERE id IN (SELECT id FROM x WHERE active = true)',
+    'UPDATE t SET a = (SELECT 1 FROM x WHERE id = 1) WHERE t.id = 2',
+    'UPDATE t SET a = 1 WHERE (id = 1)',
+    'DELETE FROM t WHERE id IN (SELECT id FROM x WHERE active = true)',
+    'DELETE FROM t WHERE EXISTS (SELECT 1 FROM x WHERE x.id = t.id)',
+    'DELETE FROM t USING (SELECT id FROM x WHERE active = true) s WHERE t.id = s.id',
+    'UPDATE "t(1)" SET a = 1 WHERE id = 1',
+  ]) assert.deepEqual(levels(sql), [], sql);
+});
+
 test('schema_snapshot compares two schemas', async () => {
   const other = (await call('schema_snapshot', { schema: 'mcp_kit2' })).json.objects;
   const r = (await call('schema_snapshot', { schema: 'mcp_kit', compare_with: other })).json;
